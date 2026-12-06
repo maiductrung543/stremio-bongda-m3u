@@ -4,6 +4,7 @@ const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 const M3U_URL = "https://ttbd-manager.vercel.app/playlist.m3u";
 const CACHE_TTL_MS = 2 * 60 * 1000; // Cache 2 phút
 const FETCH_TIMEOUT_MS = 8000;
+const MAX_TIME_DIFF_MS = 3 * 60 * 60 * 1000; // Nới lỏng lệch thời gian tối đa 3 giờ (hỗ trợ mốc qua nửa đêm)
 const MEDIA_TYPE = "sport";
 const CATALOG_ID = "xoiche_m3u_catalog";
 const CATALOG_NAME = "Thể Thao - Bình Luận Tiếng Việt";
@@ -195,8 +196,26 @@ function getNormalizedTokens(str) {
   return allTokens.sort();
 }
 
+function isWithinAllowedTimeWindow(ch, group) {
+  const hasTime1 = ch.timeStr !== "Sắp tới" && typeof ch.timeMs === "number";
+  const hasTime2 = group.timeStr !== "Sắp tới" && typeof group.timeMs === "number";
+
+  if (!hasTime1 || !hasTime2) {
+    return true;
+  }
+
+  let diffMs = Math.abs(ch.timeMs - group.timeMs);
+  // Xử lý trường hợp chuyển giao năm (ví dụ cuối tháng 12 vs đầu tháng 1)
+  const oneYearMs = 365 * 24 * 60 * 60 * 1000;
+  if (diffMs > oneYearMs * 0.9) {
+    diffMs = Math.abs(diffMs - oneYearMs);
+  }
+
+  return diffMs <= MAX_TIME_DIFF_MS;
+}
+
 function isMatchGroup(ch, group) {
-  if (ch.timeStr === "Sắp tới" || group.timeStr === "Sắp tới" || ch.timeStr !== group.timeStr) {
+  if (!isWithinAllowedTimeWindow(ch, group)) {
     return false;
   }
 
@@ -227,6 +246,14 @@ function extractCasterLabel(rawTitle) {
 
   const labels = [...parenMatches, ...bracketMatches];
   return labels.length > 0 ? labels.join(" • ") : "";
+}
+
+function buildMatchTitleWithoutCaster(timeStr, matchName) {
+  const cleanMatch = (matchName || "Trận đấu trực tiếp").trim();
+  if (timeStr && timeStr !== "Sắp tới") {
+    return `[${timeStr}] ${cleanMatch}`;
+  }
+  return cleanMatch;
 }
 
 function parseMatchFromTitle(rawTitle) {
@@ -382,8 +409,12 @@ function parseM3U(m3uText) {
             foundGroup.rawTeamA = entryData.rawTeamA;
             foundGroup.rawTeamB = entryData.rawTeamB;
           }
+          if (entryData.timeStr !== "Sắp tới" && foundGroup.timeStr === "Sắp tới") {
+            foundGroup.timeStr = entryData.timeStr;
+            foundGroup.timeMs = entryData.timeMs;
+          }
         } else {
-          const groupSeed = `${entryData.timeStr}|${entryData.cleanA}|${entryData.cleanB}|${entryData.matchName}`;
+          const groupSeed = `${entryData.cleanA}|${entryData.cleanB}|${entryData.matchName}`;
           groupsList.push({
             id: toId(groupSeed),
             matchName: entryData.matchName,
@@ -406,10 +437,8 @@ function parseM3U(m3uText) {
 
   return groupsList.map((entry) => {
     const isMerged = entry.streams.length > 1;
-    // Khi gộp trận (>1 luồng): bỏ tên BLV ở tên trận; nếu chỉ có 1 luồng: giữ nguyên tên gốc
-    const displayName = isMerged
-      ? entry.matchName
-      : entry.streams[0]?.fullName || entry.matchName;
+    // Giữ nguyên ngày giờ ở tiêu đề trận và bỏ tên BLV ở tiêu đề trận
+    const displayName = buildMatchTitleWithoutCaster(entry.timeStr, entry.matchName);
 
     return {
       ...entry,
@@ -471,7 +500,7 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.trung.xoiche.m3u",
-  version: "1.3.0",
+  version: "1.4.0",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: DEFAULT_POSTER,
@@ -580,11 +609,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
   }
 
   const streams = found.streams.map((streamObj, idx) => {
-    const streamLabel = streamObj.casterLabel
-      ? `⚽ ${streamObj.casterLabel}`
-      : found.streams.length > 1
-      ? `⚽ Link ${idx + 1}`
-      : "⚽ Xem Trực Tiếp";
+    const groupPrefix = streamObj.group ? `[${streamObj.group}] ` : "";
+    const casterPart = streamObj.casterLabel || (found.streams.length > 1 ? `Link ${idx + 1}` : "Xem Trực Tiếp");
+    const streamLabel = `⚽ ${groupPrefix}${casterPart}`;
 
     const streamItem = {
       name: streamLabel,
