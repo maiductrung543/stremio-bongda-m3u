@@ -511,7 +511,7 @@ async function getPlaylistItems() {
 }
 
 const manifest = {
-  id: "org.trung.xoiche.m3u",
+  id: "org.bongda.m3u",
   version: "1.6.1",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
