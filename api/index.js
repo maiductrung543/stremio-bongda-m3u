@@ -16,6 +16,96 @@ const DEFAULT_POSTER =
 const DEFAULT_BACKGROUND =
   "https://raw.githubusercontent.com/maiductrung543/stremio-xoiche-m3u/refs/heads/main/IMG_9240.jpeg";
 
+// --- BẢNG QUY ĐỔI VỀ CHUẨN TIẾNG VIỆT ---
+const ALIASES = {
+  "man dan": "manchester united", "quy do": "manchester united", "man utd": "manchester united", "man united": "manchester united",
+  "man city": "manchester city", "wolves": "wolverhampton", "spurs": "tottenham", "newcastle utd": "newcastle",
+  "west ham utd": "west ham", "nottm forest": "nottingham forest", "sheffield utd": "sheffield united",
+  "psg": "paris saint germain", "bayern": "bayern munchen", "dortmund": "borussia dortmund",
+  "monchengladbach": "gladbach", "inter": "inter milan", "ac milan": "milan", "juve": "juventus",
+  "atletico madrid": "atletico madrid", "atletico": "atletico madrid", "atl madrid": "atletico madrid",
+
+  "japan": "nhat ban", "nhat ban": "nhat ban",
+  "south korea": "han quoc", "korea republic": "han quoc", "korea rep": "han quoc", "han quoc": "han quoc",
+  "china": "trung quoc", "trung quoc": "trung quoc",
+  "vietnam": "viet nam", "viet nam": "viet nam",
+  "thailand": "thai lan", "thai lan": "thai lan",
+
+  "turkiye": "tho nhi ky", "turkey": "tho nhi ky", "tho nhi ky": "tho nhi ky",
+  "belgium": "bi", "bi": "bi",
+  "czech republic": "cong hoa sec", "czechia": "cong hoa sec", "czech": "cong hoa sec", "cong hoa sec": "cong hoa sec", "sec": "cong hoa sec",
+  "spain": "tay ban nha", "tay ban nha": "tay ban nha",
+  "england": "anh", "anh": "anh",
+  "france": "phap", "phap": "phap",
+  "italy": "y", "y": "y",
+  "ivory coast": "bo bien nga", "cote d ivoir": "bo bien nga", "cote d ivoire": "bo bien nga", "bo bien nga": "bo bien nga",
+  "netherlands": "ha lan", "holland": "ha lan", "ha lan": "ha lan",
+  "portugal": "bo dao nha", "bo dao nha": "bo dao nha",
+  "germany": "duc", "duc": "duc",
+  "sweden": "thuy dien", "thuy dien": "thuy dien",
+  "switzerland": "thuy si", "thuy si": "thuy si",
+  "denmark": "dan mach", "dan mach": "dan mach",
+  "norway": "na uy", "na uy": "na uy",
+  "poland": "ba lan", "ba lan": "ba lan",
+  "ukraine": "ukraina", "ukraina": "ukraina",
+  "scotland": "xu gan", "xu gan": "xu gan",
+  "greece": "hy lap", "hy lap": "hy lap",
+  "austria": "ao", "ao": "ao",
+  "cyprus": "sip", "sip": "sip",
+  "armenia": "armenia",
+  "albania": "albania",
+  "finland": "finland",
+  "latvia": "latvia",
+  "montenegro": "montenegro"
+};
+
+const COMPILED_ALIASES = Object.entries(ALIASES).map(([k, v]) => ({
+  regex: new RegExp(`\\b${k}\\b`, "g"),
+  val: v
+}));
+
+const LEAGUE_CLEANER_REGEX = /\b(a league|a-league|ngoai hang|cup c1|c1|champions league|europa league|v league|v-league|uefa nations league|nations league|king s cup|kings cup)\b/g;
+const TEAM_SUFFIX_REGEX = /\b(afc|fc|cf|sc|ac|club|calcio|sporting|cd|u19|u20|u21|u23|nu|women|sco)\b/g;
+
+const PRETTY_NAMES = {
+  "nhat ban": "Nhật Bản",
+  "han quoc": "Hàn Quốc",
+  "trung quoc": "Trung Quốc",
+  "viet nam": "Việt Nam",
+  "thai lan": "Thái Lan",
+  "tho nhi ky": "Thổ Nhĩ Kỳ",
+  "bi": "Bỉ",
+  "cong hoa sec": "Cộng Hòa Séc",
+  "tay ban nha": "Tây Ban Nha",
+  "anh": "Anh",
+  "phap": "Pháp",
+  "y": "Ý",
+  "bo bien nga": "Bờ Biển Ngà",
+  "ha lan": "Hà Lan",
+  "bo dao nha": "Bồ Đào Nha",
+  "duc": "Đức",
+  "thuy dien": "Thụy Điển",
+  "thuy si": "Thụy Sĩ",
+  "dan mach": "Đan Mạch",
+  "na uy": "Na Uy",
+  "ba lan": "Ba Lan",
+  "ukraina": "Ukraina",
+  "croatia": "Croatia",
+  "serbia": "Serbia",
+  "hy lap": "Hy Lạp",
+  "ao": "Áo",
+  "sip": "Síp",
+  "armenia": "Armenia",
+  "albania": "Albania",
+  "finland": "Finland",
+  "latvia": "Latvia",
+  "montenegro": "Montenegro",
+  "manchester united": "Manchester United",
+  "manchester city": "Manchester City",
+  "real madrid": "Real Madrid",
+  "barcelona": "Barcelona"
+};
+
 let cachedItems = null;
 let lastFetchTime = 0;
 let inFlightPromise = null;
@@ -33,40 +123,162 @@ function decodeBase64UrlSafe(b64) {
   }
 }
 
-// Tách tên gốc của trận đấu và phần nhãn/BLV (nếu có)
-function splitMatchAndCaster(rawName) {
-  const trimmed = (rawName || "Trận đấu trực tiếp").trim();
-  const matchTagRegex = /\s*(\[[^\]]+\]|\([^\)]+\)|\{[^\}]+\})\s*$/g;
-  const tags = [];
-  let baseName = trimmed;
+function formatPrettyName(normalizedKey, fallbackRaw) {
+  if (PRETTY_NAMES[normalizedKey]) return PRETTY_NAMES[normalizedKey];
+  if (!fallbackRaw) return "";
+  return fallbackRaw.split(" ").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
 
-  let m;
-  while ((m = matchTagRegex.exec(trimmed)) !== null) {
-    const inner = m[1].slice(1, -1).trim();
-    if (inner) {
-      tags.unshift(inner);
-    }
-    baseName = baseName.slice(0, m.index).trim();
+function standardizeName(name) {
+  if (!name) return "";
+  return name
+    .toLowerCase()
+    .replace(/đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanAndAliasTeam(rawName) {
+  let name = standardizeName(rawName);
+
+  name = name.replace(LEAGUE_CLEANER_REGEX, " ");
+  name = name.replace(TEAM_SUFFIX_REGEX, " ").replace(/\s+/g, " ").trim();
+
+  for (let i = 0; i < COMPILED_ALIASES.length; i++) {
+    name = name.replace(COMPILED_ALIASES[i].regex, COMPILED_ALIASES[i].val);
   }
 
-  // Nếu không có ngoặc ở cuối, thử tách theo dấu gạch ngang / pipe nếu có từ khóa BLV
-  if (tags.length === 0) {
-    const sepMatch = baseName.match(/\s+(?:[-–—|]+)\s+(.+)$/);
-    if (sepMatch && sepMatch[1].trim()) {
-      const possibleCaster = sepMatch[1].trim();
-      if (/\b(blv|bình luận|tv|hd|fhd|4k)\b/i.test(possibleCaster) || possibleCaster.split(/\s+/).length <= 4) {
-        tags.push(possibleCaster);
-        baseName = baseName.slice(0, sepMatch.index).trim();
+  const words = name.split(" ");
+  const uniqueWords = [...new Set(words)];
+  return uniqueWords.join(" ").trim();
+}
+
+function cleanDisplayTeam(raw) {
+  if (!raw) return "";
+  let s = raw.replace(/^[\/]+/g, "").trim();
+  s = s.replace(
+    /^(friendlies|giao huu|giao hieu|v[\s\-]?league|ngoai hang|premier league|serie a|la liga|bundesliga|champions league|cup c1|c1|king'?s cup)\b/gi,
+    ""
+  ).trim();
+
+  const normalizedKey = cleanAndAliasTeam(s);
+  return formatPrettyName(normalizedKey, s);
+}
+
+function extractDateTime(title) {
+  try {
+    const cleanTitle = title.replace(/[^0-9\s]/g, " ").replace(/\s+/g, " ");
+    const match = cleanTitle.match(/(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})/);
+    if (match) {
+      const h = parseInt(match[1], 10);
+      const m = parseInt(match[2], 10);
+      const d = parseInt(match[3], 10);
+      const mon = parseInt(match[4], 10);
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && d >= 1 && d <= 31 && mon >= 1 && mon <= 12) {
+        return { h, m, d, mon };
       }
     }
+  } catch (error) {}
+  return null;
+}
+
+function getNormalizedTokens(str) {
+  const words = standardizeName(str).split(" ").filter((w) => w.length >= 2);
+  const combinedPairs = [];
+  for (let i = 0; i < words.length - 1; i++) {
+    combinedPairs.push(words[i] + words[i + 1]);
+  }
+  const allTokens = [...new Set([...words, ...combinedPairs])];
+  return allTokens.sort();
+}
+
+function isMatchGroup(ch, group) {
+  if (ch.timeStr === "Sắp tới" || group.timeStr === "Sắp tới" || ch.timeStr !== group.timeStr) {
+    return false;
   }
 
-  const cleanMatchName = baseName || trimmed;
-  const casterLabel = tags.join(" • ");
+  const t1A = getNormalizedTokens(ch.cleanA);
+  const t1B = getNormalizedTokens(ch.cleanB);
+  const t2A = getNormalizedTokens(group.cleanA);
+  const t2B = getNormalizedTokens(group.cleanB);
+
+  const isSameTeam = (clean1, tokens1, clean2, tokens2) => {
+    if (!clean1 || !clean2) return false;
+    if (clean1 === clean2) return true;
+    return tokens1.some((w) => tokens2.includes(w));
+  };
+
+  const matchAA = isSameTeam(ch.cleanA, t1A, group.cleanA, t2A);
+  const matchBB = isSameTeam(ch.cleanB, t1B, group.cleanB, t2B);
+  const matchAB = isSameTeam(ch.cleanA, t1A, group.cleanB, t2B);
+  const matchBA = isSameTeam(ch.cleanB, t1B, group.cleanA, t2A);
+
+  return matchAA || matchBB || matchAB || matchBA;
+}
+
+function extractCasterLabel(rawTitle) {
+  const parenMatches = [...rawTitle.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].trim()).filter(Boolean);
+  const bracketMatches = [...rawTitle.matchAll(/\[([^\]]+)\]/g)]
+    .map((m) => m[1].trim())
+    .filter((v) => v && !/^\d{1,2}:\d{2}/.test(v));
+
+  const labels = [...parenMatches, ...bracketMatches];
+  return labels.length > 0 ? labels.join(" • ") : "";
+}
+
+function parseMatchFromTitle(rawTitle) {
+  const cleanedTitle = rawTitle.replace(/[🟢🟡🔴🟠🔵⚪⚫⚽]/g, "").trim();
+  const dt = extractDateTime(cleanedTitle);
+  const timeStr = dt
+    ? `${dt.h.toString().padStart(2, "0")}:${dt.m.toString().padStart(2, "0")} ${dt.d}/${dt.mon}`
+    : "Sắp tới";
+
+  const now = new Date();
+  const timeMs = dt
+    ? new Date(now.getFullYear(), dt.mon - 1, dt.d, dt.h, dt.m).getTime()
+    : now.getTime() + 24 * 3600 * 1000;
+
+  const casterLabel = extractCasterLabel(cleanedTitle);
+
+  const cleanTitle = cleanedTitle
+    .replace(/\[.*?\]/g, " ")
+    .replace(/\(.*?\)/g, " ")
+    .replace(/\b\d{1,2}[h:]?\s*\d{1,2}\b/gi, " ")
+    .replace(/\b\d{1,2}[\/\-]\d{1,2}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const vsMatch = cleanTitle.match(/(.*?)\s+(?:vs\.?|v\.?|versus|-)\s+(.*)/i);
+  if (vsMatch) {
+    const teamA = cleanDisplayTeam(vsMatch[1].trim());
+    const teamB = cleanDisplayTeam(vsMatch[2].trim());
+    const matchName = `${teamA} vs ${teamB}`.trim();
+
+    return {
+      fullName: cleanedTitle,
+      matchName: matchName || cleanedTitle,
+      cleanA: cleanAndAliasTeam(teamA),
+      cleanB: cleanAndAliasTeam(teamB),
+      rawTeamA: teamA,
+      rawTeamB: teamB,
+      timeStr,
+      timeMs,
+      casterLabel
+    };
+  }
 
   return {
-    fullName: trimmed,
-    matchName: cleanMatchName,
+    fullName: cleanedTitle,
+    matchName: cleanTitle || cleanedTitle,
+    cleanA: cleanAndAliasTeam(cleanTitle),
+    cleanB: "",
+    rawTeamA: cleanDisplayTeam(cleanTitle),
+    rawTeamB: "",
+    timeStr,
+    timeMs,
     casterLabel
   };
 }
@@ -89,12 +301,10 @@ function parseExtInf(line) {
     headers["Referer"] = refererMatch[1].trim();
   }
 
-  const nameInfo = splitMatchAndCaster(rawName);
+  const parsedMatch = parseMatchFromTitle(rawName);
 
   return {
-    fullName: nameInfo.fullName,
-    matchName: nameInfo.matchName,
-    casterLabel: nameInfo.casterLabel,
+    ...parsedMatch,
     group,
     headers
   };
@@ -102,7 +312,7 @@ function parseExtInf(line) {
 
 function parseM3U(m3uText) {
   const lines = m3uText.split(/\r?\n/);
-  const grouped = new Map();
+  const groupsList = [];
 
   let currentItem = null;
 
@@ -115,6 +325,12 @@ function parseM3U(m3uText) {
       currentItem = {
         fullName: parsedInfo.fullName,
         matchName: parsedInfo.matchName,
+        cleanA: parsedInfo.cleanA,
+        cleanB: parsedInfo.cleanB,
+        rawTeamA: parsedInfo.rawTeamA,
+        rawTeamB: parsedInfo.rawTeamB,
+        timeStr: parsedInfo.timeStr,
+        timeMs: parsedInfo.timeMs,
         casterLabel: parsedInfo.casterLabel,
         group: parsedInfo.group || "Bóng đá trực tiếp",
         headers: parsedInfo.headers
@@ -130,35 +346,57 @@ function parseM3U(m3uText) {
           currentItem.headers["Referer"] = vlcRef[1].trim();
         }
       }
-      // Không reset currentItem vì dòng URL nằm ở dòng tiếp theo
     } else if (!line.startsWith("#")) {
       const streamUrl = line;
       if (currentItem && /^https?:\/\//i.test(streamUrl)) {
-        const groupKey = currentItem.matchName.toLowerCase();
-        if (!grouped.has(groupKey)) {
-          grouped.set(groupKey, {
-            id: toId(currentItem.matchName),
-            matchName: currentItem.matchName,
+        const entryData = {
+          url: streamUrl,
+          fullName: currentItem.fullName,
+          matchName: currentItem.matchName,
+          cleanA: currentItem.cleanA,
+          cleanB: currentItem.cleanB,
+          rawTeamA: currentItem.rawTeamA,
+          rawTeamB: currentItem.rawTeamB,
+          timeStr: currentItem.timeStr,
+          timeMs: currentItem.timeMs,
+          casterLabel: currentItem.casterLabel,
+          group: currentItem.group,
+          headers: { ...currentItem.headers }
+        };
+
+        let foundGroup = null;
+        for (const group of groupsList) {
+          if (isMatchGroup(entryData, group)) {
+            foundGroup = group;
+            break;
+          }
+        }
+
+        if (foundGroup) {
+          const exists = foundGroup.streams.some((s) => s.url === streamUrl);
+          if (!exists) {
+            foundGroup.streams.push(entryData);
+          }
+          if (entryData.matchName && entryData.matchName.length < foundGroup.matchName.length) {
+            foundGroup.matchName = entryData.matchName;
+            foundGroup.rawTeamA = entryData.rawTeamA;
+            foundGroup.rawTeamB = entryData.rawTeamB;
+          }
+        } else {
+          const groupSeed = `${entryData.timeStr}|${entryData.cleanA}|${entryData.cleanB}|${entryData.matchName}`;
+          groupsList.push({
+            id: toId(groupSeed),
+            matchName: entryData.matchName,
+            cleanA: entryData.cleanA,
+            cleanB: entryData.cleanB,
+            rawTeamA: entryData.rawTeamA,
+            rawTeamB: entryData.rawTeamB,
+            timeStr: entryData.timeStr,
+            timeMs: entryData.timeMs,
             poster: DEFAULT_POSTER,
             background: DEFAULT_BACKGROUND,
-            group: currentItem.group,
-            streams: []
-          });
-        }
-
-        const entry = grouped.get(groupKey);
-        // Giữ nguyên tên nhóm đầu tiên tìm thấy của trận
-        if (!entry.group && currentItem.group) {
-          entry.group = currentItem.group;
-        }
-
-        const exists = entry.streams.some((s) => s.url === streamUrl);
-        if (!exists) {
-          entry.streams.push({
-            url: streamUrl,
-            fullName: currentItem.fullName,
-            casterLabel: currentItem.casterLabel,
-            headers: { ...currentItem.headers }
+            group: entryData.group,
+            streams: [entryData]
           });
         }
       }
@@ -166,7 +404,7 @@ function parseM3U(m3uText) {
     }
   }
 
-  return Array.from(grouped.values()).map((entry) => {
+  return groupsList.map((entry) => {
     const isMerged = entry.streams.length > 1;
     // Khi gộp trận (>1 luồng): bỏ tên BLV ở tên trận; nếu chỉ có 1 luồng: giữ nguyên tên gốc
     const displayName = isMerged
@@ -233,7 +471,7 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.trung.xoiche.m3u",
-  version: "1.2.0",
+  version: "1.3.0",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: DEFAULT_POSTER,
