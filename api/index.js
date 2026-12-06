@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 
-const M3U_URL = "https://tinyurl.com/xoiche1";
+const M3U_URL = "https://ttbd-manager.vercel.app/playlist.m3u";
 const CACHE_TTL_MS = 2 * 60 * 1000; // Cache 2 phút
 const FETCH_TIMEOUT_MS = 8000;
 const MEDIA_TYPE = "sport";
