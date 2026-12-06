@@ -33,9 +33,47 @@ function decodeBase64UrlSafe(b64) {
   }
 }
 
+// Tách tên gốc của trận đấu và phần nhãn/BLV (nếu có)
+function splitMatchAndCaster(rawName) {
+  const trimmed = (rawName || "Trận đấu trực tiếp").trim();
+  const matchTagRegex = /\s*(\[[^\]]+\]|\([^\)]+\)|\{[^\}]+\})\s*$/g;
+  const tags = [];
+  let baseName = trimmed;
+
+  let m;
+  while ((m = matchTagRegex.exec(trimmed)) !== null) {
+    const inner = m[1].slice(1, -1).trim();
+    if (inner) {
+      tags.unshift(inner);
+    }
+    baseName = baseName.slice(0, m.index).trim();
+  }
+
+  // Nếu không có ngoặc ở cuối, thử tách theo dấu gạch ngang / pipe nếu có từ khóa BLV
+  if (tags.length === 0) {
+    const sepMatch = baseName.match(/\s+(?:[-–—|]+)\s+(.+)$/);
+    if (sepMatch && sepMatch[1].trim()) {
+      const possibleCaster = sepMatch[1].trim();
+      if (/\b(blv|bình luận|tv|hd|fhd|4k)\b/i.test(possibleCaster) || possibleCaster.split(/\s+/).length <= 4) {
+        tags.push(possibleCaster);
+        baseName = baseName.slice(0, sepMatch.index).trim();
+      }
+    }
+  }
+
+  const cleanMatchName = baseName || trimmed;
+  const casterLabel = tags.join(" • ");
+
+  return {
+    fullName: trimmed,
+    matchName: cleanMatchName,
+    casterLabel
+  };
+}
+
 function parseExtInf(line) {
   const commaIdx = line.lastIndexOf(",");
-  const name = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Trận đấu trực tiếp";
+  const rawName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Trận đấu trực tiếp";
 
   const groupMatch = line.match(/group-title=["']([^"']+)["']/i);
   const group = groupMatch ? groupMatch[1].trim() : "Bóng đá trực tiếp";
@@ -51,7 +89,15 @@ function parseExtInf(line) {
     headers["Referer"] = refererMatch[1].trim();
   }
 
-  return { name, group, headers };
+  const nameInfo = splitMatchAndCaster(rawName);
+
+  return {
+    fullName: nameInfo.fullName,
+    matchName: nameInfo.matchName,
+    casterLabel: nameInfo.casterLabel,
+    group,
+    headers
+  };
 }
 
 function parseM3U(m3uText) {
@@ -67,7 +113,9 @@ function parseM3U(m3uText) {
     if (line.startsWith("#EXTINF:")) {
       const parsedInfo = parseExtInf(line);
       currentItem = {
-        name: parsedInfo.name || "Trận đấu trực tiếp",
+        fullName: parsedInfo.fullName,
+        matchName: parsedInfo.matchName,
+        casterLabel: parsedInfo.casterLabel,
         group: parsedInfo.group || "Bóng đá trực tiếp",
         headers: parsedInfo.headers
       };
@@ -86,11 +134,11 @@ function parseM3U(m3uText) {
     } else if (!line.startsWith("#")) {
       const streamUrl = line;
       if (currentItem && /^https?:\/\//i.test(streamUrl)) {
-        const key = currentItem.name.toLowerCase();
-        if (!grouped.has(key)) {
-          grouped.set(key, {
-            id: toId(currentItem.name),
-            name: currentItem.name,
+        const groupKey = currentItem.matchName.toLowerCase();
+        if (!grouped.has(groupKey)) {
+          grouped.set(groupKey, {
+            id: toId(currentItem.matchName),
+            matchName: currentItem.matchName,
             poster: DEFAULT_POSTER,
             background: DEFAULT_BACKGROUND,
             group: currentItem.group,
@@ -98,11 +146,18 @@ function parseM3U(m3uText) {
           });
         }
 
-        const entry = grouped.get(key);
+        const entry = grouped.get(groupKey);
+        // Giữ nguyên tên nhóm đầu tiên tìm thấy của trận
+        if (!entry.group && currentItem.group) {
+          entry.group = currentItem.group;
+        }
+
         const exists = entry.streams.some((s) => s.url === streamUrl);
         if (!exists) {
           entry.streams.push({
             url: streamUrl,
+            fullName: currentItem.fullName,
+            casterLabel: currentItem.casterLabel,
             headers: { ...currentItem.headers }
           });
         }
@@ -111,7 +166,19 @@ function parseM3U(m3uText) {
     }
   }
 
-  return Array.from(grouped.values());
+  return Array.from(grouped.values()).map((entry) => {
+    const isMerged = entry.streams.length > 1;
+    // Khi gộp trận (>1 luồng): bỏ tên BLV ở tên trận; nếu chỉ có 1 luồng: giữ nguyên tên gốc
+    const displayName = isMerged
+      ? entry.matchName
+      : entry.streams[0]?.fullName || entry.matchName;
+
+    return {
+      ...entry,
+      name: displayName,
+      isMerged
+    };
+  });
 }
 
 async function fetchAndParseM3U() {
@@ -166,8 +233,8 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.trung.xoiche.m3u",
-  version: "1.1.0",
-  name: "Xôi Chè TV",
+  version: "1.2.0",
+  name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: DEFAULT_POSTER,
   background: DEFAULT_BACKGROUND,
@@ -203,7 +270,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
     items = items.filter(
       (item) =>
         item.name.toLowerCase().includes(q) ||
-        (item.group && item.group.toLowerCase().includes(q))
+        item.matchName.toLowerCase().includes(q) ||
+        (item.group && item.group.toLowerCase().includes(q)) ||
+        item.streams.some((s) => (s.fullName || "").toLowerCase().includes(q))
     );
   }
 
@@ -273,9 +342,15 @@ builder.defineStreamHandler(async ({ type, id }) => {
   }
 
   const streams = found.streams.map((streamObj, idx) => {
+    const streamLabel = streamObj.casterLabel
+      ? `⚽ ${streamObj.casterLabel}`
+      : found.streams.length > 1
+      ? `⚽ Link ${idx + 1}`
+      : "⚽ Xem Trực Tiếp";
+
     const streamItem = {
-      name: found.streams.length > 1 ? `⚽ Link ${idx + 1}` : "⚽ Xem Trực Tiếp",
-      title: found.name,
+      name: streamLabel,
+      title: streamObj.fullName || found.name,
       url: streamObj.url,
       behaviorHints: {
         notWebReady: false
