@@ -578,7 +578,7 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.bongda.m3u",
-  version: "1.6.1",
+  version: "1.6.2",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: LOGO_ROUTE,
