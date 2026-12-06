@@ -7,7 +7,7 @@ const FETCH_TIMEOUT_MS = 8000;
 const MAX_TIME_DIFF_MS = 30 * 60 * 1000; // Lệch thời gian tối đa 30 phút (hỗ trợ mốc qua nửa đêm)
 const HOT_STREAM_THRESHOLD = 3; // Trận có >= 3 luồng thêm icon 🔥 trước tên trận đấu
 const MEDIA_TYPE = "sport";
-const CATALOG_ID = "xoiche_m3u_catalog";
+const CATALOG_ID = "bongda_m3u_catalog";
 const CATALOG_NAME = "Bóng Đá";
 
 // Ảnh 2: Quả bóng đá hiệu ứng vệt màu (poster / logo)
