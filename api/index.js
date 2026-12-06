@@ -1,8 +1,9 @@
 const crypto = require("crypto");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 
-const M3U_URL = "https://ttbd-manager.vercel.app/playlist.m3u";
+const M3U_URL = process.env.M3U_URL || "https://ttbd-manager.vercel.app/playlist.m3u";
 const CACHE_TTL_MS = 2 * 60 * 1000; // Cache 2 phút
+const IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // Cache ảnh 24 giờ
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_TIME_DIFF_MS = 30 * 60 * 1000; // Lệch thời gian tối đa 30 phút (hỗ trợ mốc qua nửa đêm)
 const HOT_STREAM_THRESHOLD = 3; // Trận có >= 3 luồng thêm icon 🔥 trước tên trận đấu
@@ -10,13 +11,17 @@ const MEDIA_TYPE = "sport";
 const CATALOG_ID = "bongda_m3u_catalog";
 const CATALOG_NAME = "Bóng Đá";
 
-// Ảnh 2: Quả bóng đá hiệu ứng vệt màu (poster / logo)
-const DEFAULT_POSTER =
+// Lưu link ảnh gốc qua Environment Variables trên Vercel để tránh lộ trực tiếp trong code/manifest
+const DEFAULT_LOGO_SOURCE =
+  process.env.LOGO_SOURCE_URL ||
   "https://raw.githubusercontent.com/maiductrung543/stremio-xoiche-m3u/refs/heads/main/IMG_9239.png";
 
-// Ảnh 4: Sân vận động ánh đèn xanh/trắng (ảnh nền chi tiết trận đấu)
-const DEFAULT_BACKGROUND =
+const DEFAULT_BG_SOURCE =
+  process.env.BACKGROUND_SOURCE_URL ||
   "https://raw.githubusercontent.com/maiductrung543/stremio-xoiche-m3u/refs/heads/main/IMG_9240.jpeg";
+
+const LOGO_ROUTE = "/api/logo";
+const BG_ROUTE = "/api/bg";
 
 // --- BẢNG QUY ĐỔI VỀ CHUẨN TIẾNG VIỆT ---
 const ALIASES = {
@@ -112,6 +117,71 @@ let cachedItems = null;
 let lastFetchTime = 0;
 let inFlightPromise = null;
 
+const imageCache = new Map();
+
+function getBaseUrl(req) {
+  if (process.env.PUBLIC_BASE_URL) {
+    return process.env.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  }
+  const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+  const host = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (!host) return "";
+  return `${proto}://${host}`;
+}
+
+function buildAssetUrl(req, routePath) {
+  const base = getBaseUrl(req);
+  return base ? `${base}${routePath}` : routePath;
+}
+
+async function getCachedImage(cacheKey, sourceUrl) {
+  const now = Date.now();
+  const existing = imageCache.get(cacheKey);
+  if (existing && now - existing.fetchedAt < IMAGE_CACHE_TTL_MS) {
+    return existing;
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(sourceUrl, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StremioImageProxy/1.0"
+      }
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get("content-type") || "image/png";
+    const arrayBuf = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const entry = { buffer, contentType, fetchedAt: now };
+    imageCache.set(cacheKey, entry);
+    return entry;
+  } catch (err) {
+    console.error(`Lỗi tải ảnh (${cacheKey}):`, err.message);
+    return existing || null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function handleImageRoute(req, res, cacheKey, sourceUrl) {
+  const img = await getCachedImage(cacheKey, sourceUrl);
+  if (!img || !img.buffer) {
+    res.writeHead(302, { Location: sourceUrl });
+    return res.end();
+  }
+  res.writeHead(200, {
+    "Content-Type": img.contentType,
+    "Content-Length": img.buffer.length,
+    "Cache-Control": "public, max-age=86400, s-maxage=86400"
+  });
+  return res.end(img.buffer);
+}
+
 function toId(str) {
   const hash = crypto.createHash("sha1").update(str, "utf8").digest("hex").slice(0, 16);
   return `m3u_${hash}`;
@@ -206,7 +276,6 @@ function isWithinAllowedTimeWindow(ch, group) {
   }
 
   let diffMs = Math.abs(ch.timeMs - group.timeMs);
-  // Xử lý trường hợp chuyển giao năm (ví dụ cuối tháng 12 vs đầu tháng 1)
   const oneYearMs = 365 * 24 * 60 * 60 * 1000;
   if (diffMs > oneYearMs * 0.9) {
     diffMs = Math.abs(diffMs - oneYearMs);
@@ -219,14 +288,12 @@ function isSameTeam(clean1, tokens1, clean2, tokens2) {
   if (!clean1 || !clean2) return false;
   if (clean1 === clean2) return true;
 
-  // Ưu tiên khớp cặp từ liền kề (ví dụ: ha noi, hai phong, ninh binh)
   const pairs1 = tokens1.filter((t) => t.length >= 4 && !t.includes(" "));
   const pairs2 = tokens2.filter((t) => t.length >= 4 && !t.includes(" "));
   if (pairs1.some((p) => pairs2.includes(p))) {
     return true;
   }
 
-  // Khớp từ đơn có độ dài >= 4 ký tự để tránh trùng tên ngắn/từ phổ biến
   const strongWords1 = tokens1.filter((w) => w.length >= 4);
   const strongWords2 = tokens2.filter((w) => w.length >= 4);
   return strongWords1.some((w) => strongWords2.includes(w));
@@ -247,7 +314,6 @@ function isMatchGroup(ch, group) {
   const matchAB = isSameTeam(ch.cleanA, t1A, group.cleanB, t2B);
   const matchBA = isSameTeam(ch.cleanB, t1B, group.cleanA, t2A);
 
-  // Giữ độ linh hoạt: không bắt buộc siết chặt cả 2 đội bằng &&, nhưng tránh trùng từ quá ngắn
   return matchAA || matchBB || matchAB || matchBA;
 }
 
@@ -435,8 +501,8 @@ function parseM3U(m3uText) {
             rawTeamB: entryData.rawTeamB,
             timeStr: entryData.timeStr,
             timeMs: entryData.timeMs,
-            poster: DEFAULT_POSTER,
-            background: DEFAULT_BACKGROUND,
+            posterRoute: LOGO_ROUTE,
+            backgroundRoute: BG_ROUTE,
             group: CATALOG_NAME,
             streams: [entryData]
           });
@@ -511,12 +577,12 @@ async function getPlaylistItems() {
 }
 
 const manifest = {
-  id: "org.bongda.m3u",
+  id: "org.trung.xoiche.m3u",
   version: "1.6.1",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
-  logo: DEFAULT_POSTER,
-  background: DEFAULT_BACKGROUND,
+  logo: LOGO_ROUTE,
+  background: BG_ROUTE,
   types: [MEDIA_TYPE],
   catalogs: [
     {
@@ -564,9 +630,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
     id: item.id,
     type: MEDIA_TYPE,
     name: item.name,
-    poster: item.poster || DEFAULT_POSTER,
+    poster: item.posterRoute || LOGO_ROUTE,
     posterShape: "landscape",
-    background: item.background || DEFAULT_BACKGROUND,
+    background: item.backgroundRoute || BG_ROUTE,
     genres: [CATALOG_NAME],
     behaviorHints: {
       isLive: true
@@ -585,7 +651,6 @@ builder.defineMetaHandler(async ({ type, id }) => {
   const items = await getPlaylistItems();
   const found = items.find((item) => item.id === id);
 
-  // Tương thích ngược nếu có ID cũ dạng base64url
   const legacyDecoded = !found && id.length > 20 ? decodeBase64UrlSafe(id.slice(4)) : null;
   const displayName = found ? found.name : legacyDecoded || "Trận đấu trực tiếp";
 
@@ -594,9 +659,9 @@ builder.defineMetaHandler(async ({ type, id }) => {
       id,
       type: MEDIA_TYPE,
       name: displayName,
-      poster: DEFAULT_POSTER,
+      poster: LOGO_ROUTE,
       posterShape: "landscape",
-      background: DEFAULT_BACKGROUND,
+      background: BG_ROUTE,
       description: found
         ? `${CATALOG_NAME} • Nhóm: ${CATALOG_NAME} • Số luồng: ${found.streams.length}`
         : `${CATALOG_NAME} • Luồng phát trực tiếp`,
@@ -647,14 +712,36 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
 const router = getRouter(builder.getInterface());
 
-module.exports = (req, res) => {
+module.exports = async (req, res) => {
   const cleanUrl = (req.url || "/").split("?")[0];
   if (cleanUrl === "/" || cleanUrl === "") {
     res.writeHead(302, { Location: "/manifest.json" });
     return res.end();
   }
 
-  router(req, res, (err) => {
+  if (cleanUrl === LOGO_ROUTE) {
+    return handleImageRoute(req, res, "logo", DEFAULT_LOGO_SOURCE);
+  }
+
+  if (cleanUrl === BG_ROUTE) {
+    return handleImageRoute(req, res, "background", DEFAULT_BG_SOURCE);
+  }
+
+  if (cleanUrl === "/manifest.json") {
+    const dynamicManifest = {
+      ...manifest,
+      logo: buildAssetUrl(req, LOGO_ROUTE),
+      background: buildAssetUrl(req, BG_ROUTE)
+    };
+    const json = JSON.stringify(dynamicManifest);
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*"
+    });
+    return res.end(json);
+  }
+
+  return router(req, res, (err) => {
     if (err) {
       res.statusCode = 500;
       res.end("Internal Server Error");
