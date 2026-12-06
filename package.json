@@ -1,9 +1,9 @@
 {
-  "name": "stremio-xoiche-m3u",
+  "name": "stremio-bongda-m3u",
   "version": "1.0.0",
-  "description": "Stremio IPTV/M3U Addon for xoiche M3U playlist",
+  "description": "Stremio IPTV/M3U Addon for bongda M3U playlist",
   "main": "api/index.js",
   "dependencies": {
-    "stremio-addon-sdk": "^1.6.10"
+    "stremio-addon-sdk": "^1.6.20"
   }
 }
