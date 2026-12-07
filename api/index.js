@@ -118,15 +118,24 @@ let lastFetchTime = 0;
 let inFlightPromise = null;
 
 const imageCache = new Map();
+const DEFAULT_BASE_URL =
+  process.env.PUBLIC_BASE_URL || "https://stremio-bongda-m3u.vercel.app";
+let currentBaseUrl = DEFAULT_BASE_URL.replace(/\/+$/, "");
 
 function getBaseUrl(req) {
   if (process.env.PUBLIC_BASE_URL) {
     return process.env.PUBLIC_BASE_URL.replace(/\/+$/, "");
   }
-  const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
-  const host = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
-  if (!host) return "";
-  return `${proto}://${host}`;
+  if (req && req.headers) {
+    const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+    const host = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+    if (host) {
+      const resolved = `${proto}://${host}`;
+      currentBaseUrl = resolved;
+      return resolved;
+    }
+  }
+  return currentBaseUrl || DEFAULT_BASE_URL.replace(/\/+$/, "");
 }
 
 function buildAssetUrl(req, routePath) {
@@ -630,9 +639,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
     id: item.id,
     type: MEDIA_TYPE,
     name: item.name,
-    poster: item.posterRoute || LOGO_ROUTE,
+    poster: buildAssetUrl(null, item.posterRoute || LOGO_ROUTE),
     posterShape: "landscape",
-    background: item.backgroundRoute || BG_ROUTE,
+    background: buildAssetUrl(null, item.backgroundRoute || BG_ROUTE),
     genres: [CATALOG_NAME],
     behaviorHints: {
       isLive: true
@@ -659,9 +668,9 @@ builder.defineMetaHandler(async ({ type, id }) => {
       id,
       type: MEDIA_TYPE,
       name: displayName,
-      poster: LOGO_ROUTE,
+      poster: buildAssetUrl(null, LOGO_ROUTE),
       posterShape: "landscape",
-      background: BG_ROUTE,
+      background: buildAssetUrl(null, BG_ROUTE),
       description: found
         ? `${CATALOG_NAME} • Nhóm: ${CATALOG_NAME} • Số luồng: ${found.streams.length}`
         : `${CATALOG_NAME} • Luồng phát trực tiếp`,
@@ -713,6 +722,7 @@ builder.defineStreamHandler(async ({ type, id }) => {
 const router = getRouter(builder.getInterface());
 
 module.exports = async (req, res) => {
+  getBaseUrl(req);
   const cleanUrl = (req.url || "/").split("?")[0];
   if (cleanUrl === "/" || cleanUrl === "") {
     res.writeHead(302, { Location: "/manifest.json" });
