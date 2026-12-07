@@ -1,657 +1,524 @@
-const crypto = require("crypto");
 const { addonBuilder, getRouter } = require("stremio-addon-sdk");
 
-const M3U_URL = process.env.M3U_URL || "https://ttbd-manager.vercel.app/playlist.m3u";
-const CACHE_TTL_MS = 2 * 60 * 1000; // Cache 2 phút
-const IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // Cache ảnh 24 giờ
-const FETCH_TIMEOUT_MS = 8000;
-const MAX_TIME_DIFF_MS = 30 * 60 * 1000; // Lệch thời gian tối đa 30 phút (hỗ trợ mốc qua nửa đêm)
-const HOT_STREAM_THRESHOLD = 3; // Trận có >= 3 luồng thêm icon 🔥 trước tên trận đấu
-const MEDIA_TYPE = "sport";
-const CATALOG_ID = "bongda_m3u_catalog";
-const CATALOG_NAME = "Bóng Đá";
-
-// Lưu link ảnh gốc qua Environment Variables trên Vercel để tránh lộ trực tiếp trong code/manifest
+const DEFAULT_M3U_URL =
+  process.env.M3U_URL ||
+  "https://raw.githubusercontent.com/hoanghuuduc246-droid/247/refs/heads/main/Sports247.m3u";
+const ADDON_ID = process.env.ADDON_ID || "org.stremio.bongda.m3u.live";
+const ADDON_NAME = process.env.ADDON_NAME || "Bóng Đá Trực Tiếp";
+const ADDON_DESCRIPTION =
+  process.env.ADDON_DESCRIPTION ||
+  "Add-on xem bóng đá trực tiếp tự động cập nhật từ playlist M3U";
+const ADDON_VERSION = "1.7.0";
 const DEFAULT_LOGO_SOURCE =
-  process.env.LOGO_SOURCE_URL ||
-  "https://raw.githubusercontent.com/maiductrung543/stremio-xoiche-m3u/refs/heads/main/IMG_9239.png";
-
+  process.env.ADDON_LOGO ||
+  "https://raw.githubusercontent.com/hoanghuuduc246-droid/247/refs/heads/main/logo.png";
 const DEFAULT_BG_SOURCE =
-  process.env.BACKGROUND_SOURCE_URL ||
-  "https://raw.githubusercontent.com/maiductrung543/stremio-xoiche-m3u/refs/heads/main/IMG_9240.jpeg";
+  process.env.ADDON_BACKGROUND ||
+  "https://raw.githubusercontent.com/hoanghuuduc246-droid/247/refs/heads/main/background.png";
+const LOGO_ROUTE = "/addon-logo.png";
+const BG_ROUTE = "/addon-background.png";
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS || 120000);
+const CATALOG_ID = "bongda_live_catalog";
+const MEDIA_TYPE = "sport";
 
-const LOGO_ROUTE = "/api/logo";
-const BG_ROUTE = "/api/bg";
-
-// --- BẢNG QUY ĐỔI VỀ CHUẨN TIẾNG VIỆT ---
-const ALIASES = {
-  "man dan": "manchester united", "quy do": "manchester united", "man utd": "manchester united", "man united": "manchester united",
-  "man city": "manchester city", "wolves": "wolverhampton", "spurs": "tottenham", "newcastle utd": "newcastle",
-  "west ham utd": "west ham", "nottm forest": "nottingham forest", "sheffield utd": "sheffield united",
-  "psg": "paris saint germain", "bayern": "bayern munchen", "dortmund": "borussia dortmund",
-  "monchengladbach": "gladbach", "inter": "inter milan", "ac milan": "milan", "juve": "juventus",
-  "atletico madrid": "atletico madrid", "atletico": "atletico madrid", "atl madrid": "atletico madrid",
-
-  "japan": "nhat ban", "nhat ban": "nhat ban",
-  "south korea": "han quoc", "korea republic": "han quoc", "korea rep": "han quoc", "han quoc": "han quoc",
-  "china": "trung quoc", "trung quoc": "trung quoc",
-  "vietnam": "viet nam", "viet nam": "viet nam",
-  "thailand": "thai lan", "thai lan": "thai lan",
-
-  "turkiye": "tho nhi ky", "turkey": "tho nhi ky", "tho nhi ky": "tho nhi ky",
-  "belgium": "bi", "bi": "bi",
-  "czech republic": "cong hoa sec", "czechia": "cong hoa sec", "czech": "cong hoa sec", "cong hoa sec": "cong hoa sec", "sec": "cong hoa sec",
-  "spain": "tay ban nha", "tay ban nha": "tay ban nha",
-  "england": "anh", "anh": "anh",
-  "france": "phap", "phap": "phap",
-  "italy": "y", "y": "y",
-  "ivory coast": "bo bien nga", "cote d ivoir": "bo bien nga", "cote d ivoire": "bo bien nga", "bo bien nga": "bo bien nga",
-  "netherlands": "ha lan", "holland": "ha lan", "ha lan": "ha lan",
-  "portugal": "bo dao nha", "bo dao nha": "bo dao nha",
-  "germany": "duc", "duc": "duc",
-  "sweden": "thuy dien", "thuy dien": "thuy dien",
-  "switzerland": "thuy si", "thuy si": "thuy si",
-  "denmark": "dan mach", "dan mach": "dan mach",
-  "norway": "na uy", "na uy": "na uy",
-  "poland": "ba lan", "ba lan": "ba lan",
-  "ukraine": "ukraina", "ukraina": "ukraina",
-  "scotland": "xu gan", "xu gan": "xu gan",
-  "greece": "hy lap", "hy lap": "hy lap",
-  "austria": "ao", "ao": "ao",
-  "cyprus": "sip", "sip": "sip",
-  "armenia": "armenia",
-  "albania": "albania",
-  "finland": "finland",
-  "latvia": "latvia",
-  "montenegro": "montenegro"
+let cachedState = {
+  expiresAt: 0,
+  items: [],
 };
 
-const COMPILED_ALIASES = Object.entries(ALIASES).map(([k, v]) => ({
-  regex: new RegExp(`\\b${k}\\b`, "g"),
-  val: v
-}));
+let cachedBaseUrl = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
 
-const LEAGUE_CLEANER_REGEX = /\b(a league|a-league|ngoai hang|cup c1|c1|champions league|europa league|v league|v-league|uefa nations league|nations league|king s cup|kings cup)\b/g;
-const TEAM_SUFFIX_REGEX = /\b(afc|fc|cf|sc|ac|club|calcio|sporting|cd|u19|u20|u21|u23|nu|women|sco)\b/g;
-
-const PRETTY_NAMES = {
-  "nhat ban": "Nhật Bản",
-  "han quoc": "Hàn Quốc",
-  "trung quoc": "Trung Quốc",
-  "viet nam": "Việt Nam",
-  "thai lan": "Thái Lan",
-  "tho nhi ky": "Thổ Nhĩ Kỳ",
-  "bi": "Bỉ",
-  "cong hoa sec": "Cộng Hòa Séc",
-  "tay ban nha": "Tây Ban Nha",
-  "anh": "Anh",
-  "phap": "Pháp",
-  "y": "Ý",
-  "bo bien nga": "Bờ Biển Ngà",
-  "ha lan": "Hà Lan",
-  "bo dao nha": "Bồ Đào Nha",
-  "duc": "Đức",
-  "thuy dien": "Thụy Điển",
-  "thuy si": "Thụy Sĩ",
-  "dan mach": "Đan Mạch",
-  "na uy": "Na Uy",
-  "ba lan": "Ba Lan",
-  "ukraina": "Ukraina",
-  "croatia": "Croatia",
-  "serbia": "Serbia",
-  "hy lap": "Hy Lạp",
-  "ao": "Áo",
-  "sip": "Síp",
-  "armenia": "Armenia",
-  "albania": "Albania",
-  "finland": "Finland",
-  "latvia": "Latvia",
-  "montenegro": "Montenegro",
-  "manchester united": "Manchester United",
-  "manchester city": "Manchester City",
-  "real madrid": "Real Madrid",
-  "barcelona": "Barcelona"
+const imageCache = {
+  logo: null,
+  background: null,
 };
-
-let cachedItems = null;
-let lastFetchTime = 0;
-let inFlightPromise = null;
-
-const imageCache = new Map();
-const DEFAULT_BASE_URL =
-  process.env.PUBLIC_BASE_URL || "https://stremio-bongda-m3u.vercel.app";
-let currentBaseUrl = DEFAULT_BASE_URL.replace(/\/+$/, "");
 
 function getBaseUrl(req) {
-  if (process.env.PUBLIC_BASE_URL) {
-    return process.env.PUBLIC_BASE_URL.replace(/\/+$/, "");
+  if (process.env.PUBLIC_URL) {
+    cachedBaseUrl = process.env.PUBLIC_URL.replace(/\/+$/, "");
+    return cachedBaseUrl;
   }
   if (req && req.headers) {
-    const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
-    const host = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+    const protoHeader = req.headers["x-forwarded-proto"];
+    const hostHeader = req.headers["x-forwarded-host"] || req.headers.host;
+    const proto = Array.isArray(protoHeader)
+      ? protoHeader[0]
+      : (protoHeader || "https").split(",")[0].trim();
+    const host = Array.isArray(hostHeader)
+      ? hostHeader[0]
+      : (hostHeader || "").split(",")[0].trim();
     if (host) {
-      const resolved = `${proto}://${host}`;
-      currentBaseUrl = resolved;
-      return resolved;
+      cachedBaseUrl = `${proto}://${host}`.replace(/\/+$/, "");
+      return cachedBaseUrl;
     }
   }
-  return currentBaseUrl || DEFAULT_BASE_URL.replace(/\/+$/, "");
-}
-
-function buildAssetUrl(req, routePath) {
-  const base = getBaseUrl(req);
-  return base ? `${base}${routePath}` : routePath;
-}
-
-async function getCachedImage(cacheKey, sourceUrl) {
-  const now = Date.now();
-  const existing = imageCache.get(cacheKey);
-  if (existing && now - existing.fetchedAt < IMAGE_CACHE_TTL_MS) {
-    return existing;
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    cachedBaseUrl = `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`.replace(/\/+$/, "");
+    return cachedBaseUrl;
   }
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const res = await fetch(sourceUrl, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StremioImageProxy/1.0"
-      }
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    const contentType = res.headers.get("content-type") || "image/png";
-    const arrayBuf = await res.arrayBuffer();
-    const buffer = Buffer.from(arrayBuf);
-    const entry = { buffer, contentType, fetchedAt: now };
-    imageCache.set(cacheKey, entry);
-    return entry;
-  } catch (err) {
-    console.error(`Lỗi tải ảnh (${cacheKey}):`, err.message);
-    return existing || null;
-  } finally {
-    clearTimeout(timeout);
+  if (process.env.VERCEL_URL) {
+    cachedBaseUrl = `https://${process.env.VERCEL_URL}`.replace(/\/+$/, "");
+    return cachedBaseUrl;
   }
+  return cachedBaseUrl || "http://127.0.0.1:7000";
 }
 
-async function handleImageRoute(req, res, cacheKey, sourceUrl) {
-  const img = await getCachedImage(cacheKey, sourceUrl);
-  if (!img || !img.buffer) {
-    res.writeHead(302, { Location: sourceUrl });
-    return res.end();
+function getAssetUrl(routePath, req) {
+  return `${getBaseUrl(req)}${routePath}`;
+}
+
+async function fetchImagePayload(sourceUrl, fallbackUrl) {
+  const candidates = [sourceUrl, fallbackUrl].filter(Boolean);
+  for (const url of candidates) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          "User-Agent": "Stremio-BongDa-Addon/1.7",
+          Accept: "image/*,*/*;q=0.8",
+        },
+        redirect: "follow",
+      });
+      if (!response.ok) continue;
+      const contentType = response.headers.get("content-type") || "image/png";
+      if (!contentType.startsWith("image/")) continue;
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      if (buffer.length === 0) continue;
+      return {
+        buffer,
+        contentType,
+        expiresAt: Date.now() + 3600000,
+      };
+    } catch (_) {}
   }
-  res.writeHead(200, {
-    "Content-Type": img.contentType,
-    "Content-Length": img.buffer.length,
-    "Cache-Control": "public, max-age=86400, s-maxage=86400"
-  });
-  return res.end(img.buffer);
-}
-
-function toId(str) {
-  const hash = crypto.createHash("sha1").update(str, "utf8").digest("hex").slice(0, 16);
-  return `m3u_${hash}`;
-}
-
-function decodeBase64UrlSafe(b64) {
-  try {
-    return Buffer.from(b64, "base64url").toString("utf8");
-  } catch {
-    return null;
-  }
-}
-
-function formatPrettyName(normalizedKey, fallbackRaw) {
-  if (PRETTY_NAMES[normalizedKey]) return PRETTY_NAMES[normalizedKey];
-  if (!fallbackRaw) return "";
-  return fallbackRaw.split(" ").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
-}
-
-function standardizeName(name) {
-  if (!name) return "";
-  return name
-    .toLowerCase()
-    .replace(/đ/g, "d")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function cleanAndAliasTeam(rawName) {
-  let name = standardizeName(rawName);
-
-  name = name.replace(LEAGUE_CLEANER_REGEX, " ");
-  name = name.replace(TEAM_SUFFIX_REGEX, " ").replace(/\s+/g, " ").trim();
-
-  for (let i = 0; i < COMPILED_ALIASES.length; i++) {
-    name = name.replace(COMPILED_ALIASES[i].regex, COMPILED_ALIASES[i].val);
-  }
-
-  const words = name.split(" ");
-  const uniqueWords = [...new Set(words)];
-  return uniqueWords.join(" ").trim();
-}
-
-function cleanDisplayTeam(raw) {
-  if (!raw) return "";
-  let s = raw.replace(/^[\/]+/g, "").trim();
-  s = s.replace(
-    /^(friendlies|giao huu|giao hieu|v[\s\-]?league|ngoai hang|premier league|serie a|la liga|bundesliga|champions league|cup c1|c1|king'?s cup)\b/gi,
-    ""
-  ).trim();
-
-  const normalizedKey = cleanAndAliasTeam(s);
-  return formatPrettyName(normalizedKey, s);
-}
-
-function extractDateTime(title) {
-  try {
-    const cleanTitle = title.replace(/[^0-9\s]/g, " ").replace(/\s+/g, " ");
-    const match = cleanTitle.match(/(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{1,2})/);
-    if (match) {
-      const h = parseInt(match[1], 10);
-      const m = parseInt(match[2], 10);
-      const d = parseInt(match[3], 10);
-      const mon = parseInt(match[4], 10);
-      if (h >= 0 && h <= 23 && m >= 0 && m <= 59 && d >= 1 && d <= 31 && mon >= 1 && mon <= 12) {
-        return { h, m, d, mon };
-      }
-    }
-  } catch (error) {}
   return null;
 }
 
-function getNormalizedTokens(str) {
-  const words = standardizeName(str).split(" ").filter((w) => w.length >= 2);
-  const combinedPairs = [];
-  for (let i = 0; i < words.length - 1; i++) {
-    combinedPairs.push(words[i] + words[i + 1]);
+async function handleImageRoute(req, res, key, sourceUrl) {
+  const cached = imageCache[key];
+  if (cached && cached.expiresAt > Date.now()) {
+    res.writeHead(200, {
+      "Content-Type": cached.contentType,
+      "Content-Length": cached.buffer.length,
+      "Cache-Control": "public, max-age=3600",
+    });
+    return res.end(cached.buffer);
   }
-  const allTokens = [...new Set([...words, ...combinedPairs])];
-  return allTokens.sort();
+  const fetched = await fetchImagePayload(sourceUrl, null);
+  if (fetched) {
+    imageCache[key] = fetched;
+    res.writeHead(200, {
+      "Content-Type": fetched.contentType,
+      "Content-Length": fetched.buffer.length,
+      "Cache-Control": "public, max-age=3600",
+    });
+    return res.end(fetched.buffer);
+  }
+  const transparentPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+    "base64"
+  );
+  res.writeHead(200, {
+    "Content-Type": "image/png",
+    "Content-Length": transparentPng.length,
+    "Cache-Control": "public, max-age=300",
+  });
+  return res.end(transparentPng);
 }
 
-function isWithinAllowedTimeWindow(ch, group) {
-  const hasTime1 = ch.timeStr !== "Sắp tới" && typeof ch.timeMs === "number";
-  const hasTime2 = group.timeStr !== "Sắp tới" && typeof group.timeMs === "number";
-
-  if (!hasTime1 || !hasTime2) {
-    return true;
-  }
-
-  let diffMs = Math.abs(ch.timeMs - group.timeMs);
-  const oneYearMs = 365 * 24 * 60 * 60 * 1000;
-  if (diffMs > oneYearMs * 0.9) {
-    diffMs = Math.abs(diffMs - oneYearMs);
-  }
-
-  return diffMs <= MAX_TIME_DIFF_MS;
+function rewriteM3u8Manifest(manifestText, baseUrl) {
+  return manifestText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) {
+        return line.replace(/URI="([^"]+)"/g, (_, uri) => {
+          try {
+            const absUri = new URL(uri, baseUrl).toString();
+            return `URI="${absUri}"`;
+          } catch {
+            return `URI="${uri}"`;
+          }
+        });
+      }
+      try {
+        return new URL(trimmed, baseUrl).toString();
+      } catch {
+        return line;
+      }
+    })
+    .join("\n");
 }
 
-function isSameTeam(clean1, tokens1, clean2, tokens2) {
-  if (!clean1 || !clean2) return false;
-  if (clean1 === clean2) return true;
+async function handleStreamProxy(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "*");
 
-  const pairs1 = tokens1.filter((t) => t.length >= 4 && !t.includes(" "));
-  const pairs2 = tokens2.filter((t) => t.length >= 4 && !t.includes(" "));
-  if (pairs1.some((p) => pairs2.includes(p))) {
-    return true;
+  if (req.method === "OPTIONS") {
+    res.writeHead(204);
+    return res.end();
   }
 
-  const strongWords1 = tokens1.filter((w) => w.length >= 4);
-  const strongWords2 = tokens2.filter((w) => w.length >= 4);
-  return strongWords1.some((w) => strongWords2.includes(w));
-}
+  try {
+    const parsedReqUrl = new URL(req.url || "/", "https://example.invalid");
+    const rawUrl = parsedReqUrl.searchParams.get("url");
+    if (!rawUrl) {
+      res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ error: "Missing url parameter" }));
+    }
 
-function isMatchGroup(ch, group) {
-  if (!isWithinAllowedTimeWindow(ch, group)) {
-    return false;
+    const targetUrl = decodeURIComponent(rawUrl);
+    const parsedTarget = new URL(targetUrl);
+    if (!["http:", "https:"].includes(parsedTarget.protocol)) {
+      res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ error: "Unsupported protocol" }));
+    }
+
+    const headers = {};
+    const rawReferer = parsedReqUrl.searchParams.get("referer");
+    const rawUa = parsedReqUrl.searchParams.get("ua");
+    if (rawReferer) {
+      headers["Referer"] = decodeURIComponent(rawReferer);
+    }
+    headers["User-Agent"] = rawUa
+      ? decodeURIComponent(rawUa)
+      : "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+    if (req.headers && req.headers.range) {
+      headers["Range"] = req.headers.range;
+    }
+
+    const upstream = await fetch(targetUrl, {
+      method: req.method === "HEAD" ? "HEAD" : "GET",
+      headers,
+      redirect: "follow",
+    });
+
+    if (!upstream.ok) {
+      res.writeHead(upstream.status, { "Content-Type": "application/json; charset=utf-8" });
+      return res.end(JSON.stringify({ error: `Upstream returned ${upstream.status}` }));
+    }
+
+    const contentType = upstream.headers.get("content-type") || "";
+    const isM3u8 =
+      targetUrl.toLowerCase().includes(".m3u8") ||
+      contentType.toLowerCase().includes("mpegurl");
+
+    if (req.method === "HEAD") {
+      const headResHeaders = {};
+      if (contentType) headResHeaders["Content-Type"] = contentType;
+      res.writeHead(upstream.status, headResHeaders);
+      return res.end();
+    }
+
+    if (isM3u8) {
+      const text = await upstream.text();
+      const rewritten = rewriteM3u8Manifest(text, upstream.url || targetUrl);
+      res.writeHead(200, {
+        "Content-Type": "application/vnd.apple.mpegurl; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      return res.end(rewritten);
+    }
+
+    const resHeaders = { "Cache-Control": "no-store" };
+    if (contentType) resHeaders["Content-Type"] = contentType;
+    const contentLength = upstream.headers.get("content-length");
+    if (contentLength) resHeaders["Content-Length"] = contentLength;
+
+    const buffer = Buffer.from(await upstream.arrayBuffer());
+    res.writeHead(upstream.status, resHeaders);
+    return res.end(buffer);
+  } catch (err) {
+    res.writeHead(502, { "Content-Type": "application/json; charset=utf-8" });
+    return res.end(
+      JSON.stringify({
+        error: "Proxy error",
+        detail: err && err.message ? err.message : "Unknown error",
+      })
+    );
   }
-
-  const t1A = getNormalizedTokens(ch.cleanA);
-  const t1B = getNormalizedTokens(ch.cleanB);
-  const t2A = getNormalizedTokens(group.cleanA);
-  const t2B = getNormalizedTokens(group.cleanB);
-
-  const matchAA = isSameTeam(ch.cleanA, t1A, group.cleanA, t2A);
-  const matchBB = isSameTeam(ch.cleanB, t1B, group.cleanB, t2B);
-  const matchAB = isSameTeam(ch.cleanA, t1A, group.cleanB, t2B);
-  const matchBA = isSameTeam(ch.cleanB, t1B, group.cleanA, t2A);
-
-  return matchAA || matchBB || matchAB || matchBA;
 }
 
-function extractCasterLabel(rawTitle) {
-  const parenMatches = [...rawTitle.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].trim()).filter(Boolean);
-  const bracketMatches = [...rawTitle.matchAll(/\[([^\]]+)\]/g)]
-    .map((m) => m[1].trim())
-    .filter((v) => v && !/^\d{1,2}:\d{2}/.test(v));
-
-  const labels = [...parenMatches, ...bracketMatches];
-  return labels.length > 0 ? labels.join(" • ") : "";
+function slugify(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
 }
 
-function buildMatchTitle(timeStr, matchName, streamCount) {
-  const cleanMatch = (matchName || "Trận đấu trực tiếp").trim();
-  const hotPrefix = streamCount >= HOT_STREAM_THRESHOLD ? "🔥 " : "";
-  if (timeStr && timeStr !== "Sắp tới") {
-    return `[${timeStr}] ${hotPrefix}${cleanMatch}`;
+function parseAttributes(extinfLine) {
+  const attrs = {};
+  const attrRegex = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+  let match;
+  while ((match = attrRegex.exec(extinfLine)) !== null) {
+    attrs[match[1].toLowerCase()] = match[2].trim();
   }
-  return `${hotPrefix}${cleanMatch}`;
+  return attrs;
 }
 
-function parseMatchFromTitle(rawTitle) {
-  const cleanedTitle = rawTitle.replace(/[🟢🟡🔴🟠🔵⚪⚫⚽🔥]/g, "").trim();
-  const dt = extractDateTime(cleanedTitle);
-  const timeStr = dt
-    ? `${dt.h.toString().padStart(2, "0")}:${dt.m.toString().padStart(2, "0")} ${dt.d}/${dt.mon}`
-    : "Sắp tới";
-
-  const now = new Date();
-  const timeMs = dt
-    ? new Date(now.getFullYear(), dt.mon - 1, dt.d, dt.h, dt.m).getTime()
-    : now.getTime() + 24 * 3600 * 1000;
-
-  const casterLabel = extractCasterLabel(cleanedTitle);
-
-  const cleanTitle = cleanedTitle
-    .replace(/\[.*?\]/g, " ")
-    .replace(/\(.*?\)/g, " ")
-    .replace(/\b\d{1,2}[h:]?\s*\d{1,2}\b/gi, " ")
-    .replace(/\b\d{1,2}[\/\-]\d{1,2}\b/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  const vsMatch = cleanTitle.match(/(.*?)\s+(?:vs\.?|v\.?|versus|-)\s+(.*)/i);
-  if (vsMatch) {
-    const teamA = cleanDisplayTeam(vsMatch[1].trim());
-    const teamB = cleanDisplayTeam(vsMatch[2].trim());
-    const matchName = `${teamA} vs ${teamB}`.trim();
-
+function splitMatchAndCaster(rawTitle) {
+  const cleaned = String(rawTitle || "").trim();
+  if (!cleaned) {
     return {
-      fullName: cleanedTitle,
-      matchName: matchName || cleanedTitle,
-      cleanA: cleanAndAliasTeam(teamA),
-      cleanB: cleanAndAliasTeam(teamB),
-      rawTeamA: teamA,
-      rawTeamB: teamB,
-      timeStr,
-      timeMs,
-      casterLabel
+      matchName: "Trận đấu trực tiếp",
+      casterLabel: "",
     };
   }
-
+  const bracketMatch = cleaned.match(/^(.*?)\s*[\(\[\{]\s*([^\)\]\}]+)\s*[\)\]\}]\s*$/);
+  if (bracketMatch && bracketMatch[1].trim() && bracketMatch[2].trim()) {
+    return {
+      matchName: bracketMatch[1].trim(),
+      casterLabel: bracketMatch[2].trim(),
+    };
+  }
+  const parts = cleaned.split(/\s+(?:-|–|—|\|)\s+/);
+  if (parts.length >= 2) {
+    const tail = parts[parts.length - 1].trim();
+    const head = parts.slice(0, -1).join(" - ").trim();
+    if (
+      head &&
+      tail &&
+      !/\bvs\b|\bv\b/i.test(tail) &&
+      !/^\d{1,2}[:h]\d{2}$/i.test(tail)
+    ) {
+      return {
+        matchName: head,
+        casterLabel: tail,
+      };
+    }
+  }
   return {
-    fullName: cleanedTitle,
-    matchName: cleanTitle || cleanedTitle,
-    cleanA: cleanAndAliasTeam(cleanTitle),
-    cleanB: "",
-    rawTeamA: cleanDisplayTeam(cleanTitle),
-    rawTeamB: "",
-    timeStr,
-    timeMs,
-    casterLabel
+    matchName: cleaned,
+    casterLabel: "",
   };
 }
 
-function parseExtInf(line) {
-  const commaIdx = line.lastIndexOf(",");
-  const rawName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Trận đấu trực tiếp";
-
-  const uaMatch = line.match(/http-user-agent=["']([^"']+)["']/i);
-  const refererMatch = line.match(/http-referrer=["']([^"']+)["']/i);
-
-  const headers = {};
-  if (uaMatch && uaMatch[1].trim()) {
-    headers["User-Agent"] = uaMatch[1].trim();
-  }
-  if (refererMatch && refererMatch[1].trim()) {
-    headers["Referer"] = refererMatch[1].trim();
-  }
-
-  const parsedMatch = parseMatchFromTitle(rawName);
-
-  return {
-    ...parsedMatch,
-    group: CATALOG_NAME,
-    headers
-  };
+function normalizeMatchKey(matchName) {
+  return slugify(matchName) || "match";
 }
 
-function parseM3U(m3uText) {
-  const lines = m3uText.split(/\r?\n/);
-  const groupsList = [];
+function parseM3U(content) {
+  const lines = String(content || "").split(/\r?\n/);
+  const groupedMap = new Map();
+  let currentMeta = null;
 
-  let currentItem = null;
-
-  for (let rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) continue;
 
     if (line.startsWith("#EXTINF:")) {
-      const parsedInfo = parseExtInf(line);
-      currentItem = {
-        fullName: parsedInfo.fullName,
-        matchName: parsedInfo.matchName,
-        cleanA: parsedInfo.cleanA,
-        cleanB: parsedInfo.cleanB,
-        rawTeamA: parsedInfo.rawTeamA,
-        rawTeamB: parsedInfo.rawTeamB,
-        timeStr: parsedInfo.timeStr,
-        timeMs: parsedInfo.timeMs,
-        casterLabel: parsedInfo.casterLabel,
-        group: CATALOG_NAME,
-        headers: parsedInfo.headers
+      const attrs = parseAttributes(line);
+      const commaIndex = line.indexOf(",");
+      const rawTitle =
+        commaIndex !== -1
+          ? line.slice(commaIndex + 1).trim()
+          : attrs["tvg-name"] || "Trận đấu trực tiếp";
+
+      currentMeta = {
+        rawTitle,
+        logo: attrs["tvg-logo"] || "",
+        group: attrs["group-title"] || "Bóng Đá",
+        tvgId: attrs["tvg-id"] || "",
+        headers: {},
       };
-    } else if (line.startsWith("#EXTVLCOPT:") || line.startsWith("#EXTHTTP:")) {
-      if (currentItem) {
-        const vlcUa = line.match(/http-user-agent=(.+)$/i);
-        const vlcRef = line.match(/http-referrer=(.+)$/i);
-        if (vlcUa && vlcUa[1].trim()) {
-          currentItem.headers["User-Agent"] = vlcUa[1].trim();
-        }
-        if (vlcRef && vlcRef[1].trim()) {
-          currentItem.headers["Referer"] = vlcRef[1].trim();
+      continue;
+    }
+
+    if (line.startsWith("#EXTVLCOPT:")) {
+      if (!currentMeta) currentMeta = { rawTitle: "Trận đấu trực tiếp", headers: {} };
+      const opt = line.slice("#EXTVLCOPT:".length).trim();
+      if (opt.toLowerCase().startsWith("http-referrer=")) {
+        currentMeta.headers.Referer = opt.slice("http-referrer=".length).trim();
+      } else if (opt.toLowerCase().startsWith("http-user-agent=")) {
+        currentMeta.headers["User-Agent"] = opt.slice("http-user-agent=".length).trim();
+      }
+      continue;
+    }
+
+    if (line.startsWith("#")) {
+      continue;
+    }
+
+    if (/^https?:\/\//i.test(line)) {
+      let streamUrl = line;
+      const inlineHeaders = {};
+      const pipeIndex = line.indexOf("|");
+      if (pipeIndex !== -1) {
+        streamUrl = line.slice(0, pipeIndex).trim();
+        const headerPart = line.slice(pipeIndex + 1).trim();
+        for (const pair of headerPart.split("&")) {
+          const eqIdx = pair.indexOf("=");
+          if (eqIdx === -1) continue;
+          const k = decodeURIComponent(pair.slice(0, eqIdx)).trim();
+          const v = decodeURIComponent(pair.slice(eqIdx + 1)).trim();
+          if (k && v) inlineHeaders[k] = v;
         }
       }
-    } else if (!line.startsWith("#")) {
-      const streamUrl = line;
-      if (currentItem && /^https?:\/\//i.test(streamUrl)) {
-        const entryData = {
+
+      const meta = currentMeta || {
+        rawTitle: "Trận đấu trực tiếp",
+        logo: "",
+        group: "Bóng Đá",
+        tvgId: "",
+        headers: {},
+      };
+
+      const { matchName, casterLabel } = splitMatchAndCaster(meta.rawTitle);
+      const groupKey = normalizeMatchKey(matchName);
+      const headers = { ...meta.headers, ...inlineHeaders };
+
+      if (!groupedMap.has(groupKey)) {
+        const id = `m3u_${groupKey}`;
+        groupedMap.set(groupKey, {
+          id,
+          name: matchName,
+          poster: meta.logo || "",
+          background: meta.logo || "",
+          group: meta.group || "Bóng Đá",
+          streams: [],
+        });
+      }
+
+      const existing = groupedMap.get(groupKey);
+      if (!existing.poster && meta.logo) {
+        existing.poster = meta.logo;
+        existing.background = meta.logo;
+      }
+
+      const isDuplicateUrl = existing.streams.some((s) => s.url === streamUrl);
+      if (!isDuplicateUrl) {
+        existing.streams.push({
           url: streamUrl,
-          fullName: currentItem.fullName,
-          matchName: currentItem.matchName,
-          cleanA: currentItem.cleanA,
-          cleanB: currentItem.cleanB,
-          rawTeamA: currentItem.rawTeamA,
-          rawTeamB: currentItem.rawTeamB,
-          timeStr: currentItem.timeStr,
-          timeMs: currentItem.timeMs,
-          casterLabel: currentItem.casterLabel,
-          group: CATALOG_NAME,
-          headers: { ...currentItem.headers }
-        };
-
-        let foundGroup = null;
-        for (const group of groupsList) {
-          if (isMatchGroup(entryData, group)) {
-            foundGroup = group;
-            break;
-          }
-        }
-
-        if (foundGroup) {
-          const exists = foundGroup.streams.some((s) => s.url === streamUrl);
-          if (!exists) {
-            foundGroup.streams.push(entryData);
-          }
-          if (entryData.matchName && entryData.matchName.length < foundGroup.matchName.length) {
-            foundGroup.matchName = entryData.matchName;
-            foundGroup.rawTeamA = entryData.rawTeamA;
-            foundGroup.rawTeamB = entryData.rawTeamB;
-          }
-          if (entryData.timeStr !== "Sắp tới" && foundGroup.timeStr === "Sắp tới") {
-            foundGroup.timeStr = entryData.timeStr;
-            foundGroup.timeMs = entryData.timeMs;
-          }
-        } else {
-          const groupSeed = `${entryData.cleanA}|${entryData.cleanB}|${entryData.matchName}`;
-          groupsList.push({
-            id: toId(groupSeed),
-            matchName: entryData.matchName,
-            cleanA: entryData.cleanA,
-            cleanB: entryData.cleanB,
-            rawTeamA: entryData.rawTeamA,
-            rawTeamB: entryData.rawTeamB,
-            timeStr: entryData.timeStr,
-            timeMs: entryData.timeMs,
-            posterRoute: LOGO_ROUTE,
-            backgroundRoute: BG_ROUTE,
-            group: CATALOG_NAME,
-            streams: [entryData]
-          });
-        }
+          casterLabel,
+          fullName: meta.rawTitle,
+          headers,
+        });
       }
-      currentItem = null;
+
+      currentMeta = null;
     }
   }
 
-  return groupsList.map((entry) => {
-    const streamCount = entry.streams.length;
-    const isMerged = streamCount > 1;
-    const displayName = buildMatchTitle(entry.timeStr, entry.matchName, streamCount);
-
-    return {
-      ...entry,
-      group: CATALOG_NAME,
-      name: displayName,
-      isMerged
-    };
-  });
-}
-
-async function fetchAndParseM3U() {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-  try {
-    const res = await fetch(M3U_URL, {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) StremioM3U/1.1"
-      }
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-
-    const text = await res.text();
-    const parsed = parseM3U(text);
-
-    if (parsed.length > 0) {
-      cachedItems = parsed;
-      lastFetchTime = Date.now();
-    }
-
-    return cachedItems || [];
-  } catch (err) {
-    console.error("Lỗi tải M3U:", err.message);
-    return cachedItems || [];
-  } finally {
-    clearTimeout(timeout);
-  }
+  return Array.from(groupedMap.values());
 }
 
 async function getPlaylistItems() {
   const now = Date.now();
-  if (cachedItems && now - lastFetchTime < CACHE_TTL_MS) {
-    return cachedItems;
+  if (cachedState.items.length > 0 && now < cachedState.expiresAt) {
+    return cachedState.items;
   }
 
-  if (inFlightPromise) {
-    return inFlightPromise;
-  }
-
-  inFlightPromise = fetchAndParseM3U().finally(() => {
-    inFlightPromise = null;
+  const response = await fetch(DEFAULT_M3U_URL, {
+    headers: {
+      "User-Agent": "Stremio-BongDa-Addon/1.7",
+    },
   });
 
-  return inFlightPromise;
+  if (!response.ok) {
+    if (cachedState.items.length > 0) {
+      return cachedState.items;
+    }
+    throw new Error(`Không tải được playlist M3U (HTTP ${response.status})`);
+  }
+
+  const text = await response.text();
+  const parsed = parseM3U(text);
+
+  cachedState = {
+    items: parsed,
+    expiresAt: now + CACHE_TTL_MS,
+  };
+
+  return parsed;
 }
 
-const manifest = {
-  id: "org.bongda.m3u",
-  version: "1.7.0",
-  name: "Thể Thao",
-  description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
-  logo: LOGO_ROUTE,
-  background: BG_ROUTE,
-  types: [MEDIA_TYPE],
-  catalogs: [
-    {
-      type: MEDIA_TYPE,
-      id: CATALOG_ID,
-      name: CATALOG_NAME,
-      posterShape: "landscape",
-      extra: [
-        { name: "search", isRequired: false },
-        { name: "skip", isRequired: false }
-      ]
-    }
-  ],
-  resources: ["catalog", "meta", "stream"],
-  idPrefixes: ["m3u_"]
-};
+function toMetaPreview(item, req) {
+  const fallbackPoster = getAssetUrl(LOGO_ROUTE, req);
+  const poster = item.poster || fallbackPoster;
+  const streamCountText =
+    item.streams.length > 1 ? ` • ${item.streams.length} luồng phát` : "";
+  return {
+    id: item.id,
+    type: MEDIA_TYPE,
+    name: item.name,
+    poster,
+    posterShape: "square",
+    background: item.background || getAssetUrl(BG_ROUTE, req),
+    logo: poster,
+    description: `${item.group || "Bóng Đá"} — ${item.name}${streamCountText}`,
+    genres: [item.group || "Bóng Đá"],
+  };
+}
 
-const builder = new addonBuilder(manifest);
+function buildManifest(req) {
+  return {
+    id: ADDON_ID,
+    version: ADDON_VERSION,
+    name: ADDON_NAME,
+    description: ADDON_DESCRIPTION,
+    logo: getAssetUrl(LOGO_ROUTE, req),
+    background: getAssetUrl(BG_ROUTE, req),
+    resources: [
+      "catalog",
+      {
+        name: "meta",
+        types: [MEDIA_TYPE],
+        idPrefixes: ["m3u_"],
+      },
+      {
+        name: "stream",
+        types: [MEDIA_TYPE],
+        idPrefixes: ["m3u_"],
+      },
+    ],
+    types: [MEDIA_TYPE],
+    idPrefixes: ["m3u_"],
+    catalogs: [
+      {
+        type: MEDIA_TYPE,
+        id: CATALOG_ID,
+        name: "Bóng Đá",
+        extra: [{ name: "search", isRequired: false }],
+      },
+    ],
+    behaviorHints: {
+      configurable: false,
+      adult: false,
+    },
+  };
+}
 
-// 1. Danh mục (Catalog + Tìm kiếm + Phân trang skip)
+const builder = new addonBuilder(buildManifest(null));
+
 builder.defineCatalogHandler(async ({ type, id, extra }) => {
   if (type !== MEDIA_TYPE || id !== CATALOG_ID) {
     return { metas: [] };
   }
 
-  let items = await getPlaylistItems();
+  const items = await getPlaylistItems();
+  const searchQuery =
+    extra && extra.search ? String(extra.search).trim().toLowerCase() : "";
 
-  if (extra && extra.search) {
-    const q = extra.search.trim().toLowerCase();
-    items = items.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        item.matchName.toLowerCase().includes(q) ||
-        (item.group && item.group.toLowerCase().includes(q)) ||
-        item.streams.some((s) => (s.fullName || "").toLowerCase().includes(q))
-    );
-  }
+  const filtered = searchQuery
+    ? items.filter(
+        (item) =>
+          item.name.toLowerCase().includes(searchQuery) ||
+          (item.group && item.group.toLowerCase().includes(searchQuery))
+      )
+    : items;
 
-  const skip = extra && extra.skip ? Math.max(0, parseInt(extra.skip, 10) || 0) : 0;
-  if (skip > 0) {
-    items = items.slice(skip);
-  }
-
-  const metas = items.map((item) => ({
-    id: item.id,
-    type: MEDIA_TYPE,
-    name: item.name,
-    poster: buildAssetUrl(null, item.posterRoute || LOGO_ROUTE),
-    posterShape: "landscape",
-    background: buildAssetUrl(null, item.backgroundRoute || BG_ROUTE),
-    genres: [CATALOG_NAME],
-    behaviorHints: {
-      isLive: true
-    }
-  }));
-
-  return { metas };
+  return {
+    metas: filtered.map((item) => toMetaPreview(item, null)),
+  };
 });
 
-// 2. Chi tiết trận đấu (Meta)
 builder.defineMetaHandler(async ({ type, id }) => {
   if (type !== MEDIA_TYPE || !id || !id.startsWith("m3u_")) {
     return { meta: null };
@@ -659,29 +526,33 @@ builder.defineMetaHandler(async ({ type, id }) => {
 
   const items = await getPlaylistItems();
   const found = items.find((item) => item.id === id);
+  if (!found) {
+    return { meta: null };
+  }
 
-  const legacyDecoded = !found && id.length > 20 ? decodeBase64UrlSafe(id.slice(4)) : null;
-  const displayName = found ? found.name : legacyDecoded || "Trận đấu trực tiếp";
+  const fallbackPoster = getAssetUrl(LOGO_ROUTE, null);
+  const poster = found.poster || fallbackPoster;
+  const casterNames = found.streams
+    .map((s, idx) => s.casterLabel || `Link ${idx + 1}`)
+    .join(", ");
 
   return {
     meta: {
-      id,
+      id: found.id,
       type: MEDIA_TYPE,
-      name: displayName,
-      poster: buildAssetUrl(null, LOGO_ROUTE),
-      posterShape: "landscape",
-      background: buildAssetUrl(null, BG_ROUTE),
-      description: found
-        ? `${CATALOG_NAME} • Nhóm: ${CATALOG_NAME} • Số luồng: ${found.streams.length}`
-        : `${CATALOG_NAME} • Luồng phát trực tiếp`,
-      behaviorHints: {
-        isLive: true
-      }
-    }
+      name: found.name,
+      poster,
+      posterShape: "square",
+      background: found.background || getAssetUrl(BG_ROUTE, null),
+      logo: poster,
+      genres: [found.group || "Bóng Đá"],
+      description: `Trực tiếp: ${found.name}\nDanh mục: ${
+        found.group || "Bóng Đá"
+      }\nLuồng phát: ${casterNames}`,
+    },
   };
 });
 
-// 3. Danh sách luồng phát (Stream)
 builder.defineStreamHandler(async ({ type, id }) => {
   if (type !== MEDIA_TYPE || !id || !id.startsWith("m3u_")) {
     return { streams: [] };
@@ -689,41 +560,72 @@ builder.defineStreamHandler(async ({ type, id }) => {
 
   const items = await getPlaylistItems();
   const found = items.find((item) => item.id === id);
-
   if (!found || !found.streams.length) {
     return { streams: [] };
   }
 
-  const streams = found.streams.map((streamObj, idx) => {
-    const casterPart = streamObj.casterLabel || (found.streams.length > 1 ? `Link ${idx + 1}` : "Xem Trực Tiếp");
+  const baseUrl = getBaseUrl(null);
+  const streams = [];
+
+  found.streams.forEach((streamObj, idx) => {
+    const casterPart =
+      streamObj.casterLabel ||
+      (found.streams.length > 1 ? `Link ${idx + 1}` : "Xem Trực Tiếp");
     const streamLabel = `⚽ ${casterPart}`;
 
+    // Luồng gốc mặc định cho TV và ứng dụng
     const streamItem = {
       name: streamLabel,
       title: streamObj.fullName || found.name,
       url: streamObj.url,
       behaviorHints: {
-        notWebReady: false
-      }
+        notWebReady: false,
+      },
     };
 
     if (streamObj.headers && Object.keys(streamObj.headers).length > 0) {
       streamItem.behaviorHints.proxyHeaders = {
-        request: streamObj.headers
+        request: streamObj.headers,
       };
     }
 
-    return streamItem;
+    streams.push(streamItem);
+
+    // Luồng phụ dành riêng cho trình duyệt Web qua proxy
+    if (streamObj.url && /^https?:\/\//i.test(streamObj.url)) {
+      const params = new URLSearchParams({
+        url: encodeURIComponent(streamObj.url),
+      });
+      const referer =
+        streamObj.headers?.Referer || streamObj.headers?.referer || "";
+      const ua =
+        streamObj.headers?.["User-Agent"] ||
+        streamObj.headers?.["user-agent"] ||
+        "";
+      if (referer) params.set("referer", encodeURIComponent(referer));
+      if (ua) params.set("ua", encodeURIComponent(ua));
+
+      streams.push({
+        name: `🌐 ${casterPart} [Web]`,
+        title: `${streamObj.fullName || found.name} (Hỗ trợ Web)`,
+        url: `${baseUrl}/api/stream-proxy?${params.toString()}`,
+        behaviorHints: {
+          notWebReady: false,
+        },
+      });
+    }
   });
 
   return { streams };
 });
 
-const router = getRouter(builder.getInterface());
+const addonInterface = builder.getInterface();
+const router = getRouter(addonInterface);
 
 module.exports = async (req, res) => {
   getBaseUrl(req);
   const cleanUrl = (req.url || "/").split("?")[0];
+
   if (cleanUrl === "/" || cleanUrl === "") {
     res.writeHead(302, { Location: "/manifest.json" });
     return res.end();
@@ -737,18 +639,18 @@ module.exports = async (req, res) => {
     return handleImageRoute(req, res, "background", DEFAULT_BG_SOURCE);
   }
 
+  if (cleanUrl === "/api/stream-proxy") {
+    return handleStreamProxy(req, res);
+  }
+
   if (cleanUrl === "/manifest.json") {
-    const dynamicManifest = {
-      ...manifest,
-      logo: buildAssetUrl(req, LOGO_ROUTE),
-      background: buildAssetUrl(req, BG_ROUTE)
-    };
-    const json = JSON.stringify(dynamicManifest);
+    const manifestJson = JSON.stringify(buildManifest(req));
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*"
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-cache",
     });
-    return res.end(json);
+    return res.end(manifestJson);
   }
 
   return router(req, res, (err) => {
