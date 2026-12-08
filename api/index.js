@@ -23,7 +23,7 @@ const DEFAULT_BG_SOURCE =
 const LOGO_ROUTE = "/api/logo";
 const BG_ROUTE = "/api/bg";
 
-// --- BẢNG QUY ĐỔI VỀ CHUẨN TIẾNG VIỆT ---
+// --- BẢNG QUY ĐỔI VỀ CHUẨN ---
 const ALIASES = {
   "man dan": "manchester united", "quy do": "manchester united", "man utd": "manchester united", "man united": "manchester united",
   "man city": "manchester city", "wolves": "wolverhampton", "spurs": "tottenham", "newcastle utd": "newcastle",
@@ -72,7 +72,7 @@ const COMPILED_ALIASES = Object.entries(ALIASES).map(([k, v]) => ({
 }));
 
 const LEAGUE_CLEANER_REGEX = /\b(a league|a-league|ngoai hang|cup c1|c1|champions league|europa league|v league|v-league|uefa nations league|nations league|king s cup|kings cup)\b/g;
-const TEAM_SUFFIX_REGEX = /\b(afc|fc|cf|sc|ac|club|calcio|sporting|cd|u19|u20|u21|u23|nu|women|sco)\b/g;
+const TEAM_SUFFIX_REGEX = /\b(afc|fc|cf|sc|ac|club|calcio|sporting|cd|u19|u20|u21|u23|nu|women|sco|utd|united)\b/g;
 
 const PRETTY_NAMES = {
   "nhat ban": "Nhật Bản",
@@ -225,14 +225,14 @@ function standardizeName(name) {
 function cleanAndAliasTeam(rawName) {
   let name = standardizeName(rawName);
 
-  name = name.replace(LEAGUE_CLEANER_REGEX, " ");
-  name = name.replace(TEAM_SUFFIX_REGEX, " ").replace(/\s+/g, " ").trim();
-
   for (let i = 0; i < COMPILED_ALIASES.length; i++) {
     name = name.replace(COMPILED_ALIASES[i].regex, COMPILED_ALIASES[i].val);
   }
 
-  const words = name.split(" ");
+  name = name.replace(LEAGUE_CLEANER_REGEX, " ");
+  name = name.replace(TEAM_SUFFIX_REGEX, " ").replace(/\s+/g, " ").trim();
+
+  const words = name.split(" ").filter(Boolean);
   const uniqueWords = [...new Set(words)];
   return uniqueWords.join(" ").trim();
 }
@@ -266,16 +266,6 @@ function extractDateTime(title) {
   return null;
 }
 
-function getNormalizedTokens(str) {
-  const words = standardizeName(str).split(" ").filter((w) => w.length >= 2);
-  const combinedPairs = [];
-  for (let i = 0; i < words.length - 1; i++) {
-    combinedPairs.push(words[i] + words[i + 1]);
-  }
-  const allTokens = [...new Set([...words, ...combinedPairs])];
-  return allTokens.sort();
-}
-
 function isWithinAllowedTimeWindow(ch, group) {
   const hasTime1 = ch.timeStr !== "Sắp tới" && typeof ch.timeMs === "number";
   const hasTime2 = group.timeStr !== "Sắp tới" && typeof group.timeMs === "number";
@@ -293,44 +283,62 @@ function isWithinAllowedTimeWindow(ch, group) {
   return diffMs <= MAX_TIME_DIFF_MS;
 }
 
-function isSameTeam(clean1, tokens1, clean2, tokens2) {
+function getFirstAndLastToken(cleanName) {
+  const words = standardizeName(cleanName)
+    .split(" ")
+    .filter((w) => w.length >= 2);
+  if (words.length === 0) {
+    return { first: "", last: "" };
+  }
+  return {
+    first: words[0],
+    last: words[words.length - 1]
+  };
+}
+
+// Khớp 1 đội theo 4 kiểu: đầu-đầu, đầu-cuối, cuối-đầu, cuối-cuối
+function isSameTeam(clean1, clean2) {
   if (!clean1 || !clean2) return false;
   if (clean1 === clean2) return true;
 
-  const pairs1 = tokens1.filter((t) => t.length >= 4 && !t.includes(" "));
-  const pairs2 = tokens2.filter((t) => t.length >= 4 && !t.includes(" "));
-  if (pairs1.some((p) => pairs2.includes(p))) {
-    return true;
-  }
+  const t1 = getFirstAndLastToken(clean1);
+  const t2 = getFirstAndLastToken(clean2);
+  if (!t1.first || !t2.first) return false;
 
-  const strongWords1 = tokens1.filter((w) => w.length >= 4);
-  const strongWords2 = tokens2.filter((w) => w.length >= 4);
-  return strongWords1.some((w) => strongWords2.includes(w));
+  const firstFirst = t1.first === t2.first;
+  const firstLast = t1.first === t2.last;
+  const lastFirst = t1.last === t2.first;
+  const lastLast = t1.last === t2.last;
+
+  return firstFirst || firstLast || lastFirst || lastLast;
 }
 
+// Bắt buộc CẢ 2 ĐỘI đều khớp (A-A & B-B hoặc đảo chiều A-B & B-A)
 function isMatchGroup(ch, group) {
   if (!isWithinAllowedTimeWindow(ch, group)) {
     return false;
   }
 
-  const t1A = getNormalizedTokens(ch.cleanA);
-  const t1B = getNormalizedTokens(ch.cleanB);
-  const t2A = getNormalizedTokens(group.cleanA);
-  const t2B = getNormalizedTokens(group.cleanB);
+  if (ch.cleanA && ch.cleanB && group.cleanA && group.cleanB) {
+    const directPair =
+      isSameTeam(ch.cleanA, group.cleanA) && isSameTeam(ch.cleanB, group.cleanB);
+    const swappedPair =
+      isSameTeam(ch.cleanA, group.cleanB) && isSameTeam(ch.cleanB, group.cleanA);
+    return directPair || swappedPair;
+  }
 
-  const matchAA = isSameTeam(ch.cleanA, t1A, group.cleanA, t2A);
-  const matchBB = isSameTeam(ch.cleanB, t1B, group.cleanB, t2B);
-  const matchAB = isSameTeam(ch.cleanA, t1A, group.cleanB, t2B);
-  const matchBA = isSameTeam(ch.cleanB, t1B, group.cleanA, t2A);
+  if (!ch.cleanB && !group.cleanB) {
+    return isSameTeam(ch.cleanA, group.cleanA);
+  }
 
-  return matchAA || matchBB || matchAB || matchBA;
+  return false;
 }
 
 function extractCasterLabel(rawTitle) {
   const parenMatches = [...rawTitle.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].trim()).filter(Boolean);
   const bracketMatches = [...rawTitle.matchAll(/\[([^\]]+)\]/g)]
     .map((m) => m[1].trim())
-    .filter((v) => v && !/^\d{1,2}:\d{2}/.test(v));
+    .filter((v) => v && !/^\d{1,2}[:h]\d{2}/i.test(v));
 
   const labels = [...parenMatches, ...bracketMatches];
   return labels.length > 0 ? labels.join(" • ") : "";
@@ -500,7 +508,7 @@ function parseM3U(m3uText) {
             foundGroup.timeMs = entryData.timeMs;
           }
         } else {
-          const groupSeed = `${entryData.cleanA}|${entryData.cleanB}|${entryData.matchName}`;
+          const groupSeed = `${entryData.cleanA}|${entryData.cleanB}|${entryData.timeStr}|${entryData.matchName}`;
           groupsList.push({
             id: toId(groupSeed),
             matchName: entryData.matchName,
@@ -587,7 +595,7 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.bongda.m3u",
-  version: "1.7.0",
+  version: "1.7.2",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: LOGO_ROUTE,
@@ -695,7 +703,9 @@ builder.defineStreamHandler(async ({ type, id }) => {
   }
 
   const streams = found.streams.map((streamObj, idx) => {
-    const casterPart = streamObj.casterLabel || (found.streams.length > 1 ? `Link ${idx + 1}` : "Xem Trực Tiếp");
+    const casterPart =
+      streamObj.casterLabel ||
+      (found.streams.length > 1 ? `Link ${idx + 1}` : "Xem Trực Tiếp");
     const streamLabel = `⚽ ${casterPart}`;
 
     const streamItem = {
