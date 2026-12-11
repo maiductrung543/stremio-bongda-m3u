@@ -23,6 +23,10 @@ const DEFAULT_BG_SOURCE =
 const LOGO_ROUTE = "/api/logo";
 const BG_ROUTE = "/api/bg";
 
+// --- BỘ LỌC LOẠI TRỪ MÔN / GIẢI KHÔNG PHẢI BÓNG ĐÁ ---
+const NON_FOOTBALL_REGEX =
+  /\b(wtt|table tennis|bong ban|badminton|cau long|tennis|quan vot|basketball|bong ro|volleyball|bong chuyen|esports?|e-sports?|lol|dota|cs2|valorant|pubg|ufc|mma|boxing|quyen anh|golf|snooker|bida|bi-a|formula\s*1|f1|motogp|racing|dua xe|baseball|bong chay|rugby|hockey|cricket|handball|futsal\s*nu|beach soccer\s*nu|day\s*\d+\s*session|session\s*\d+|finals?\s*wtt)\b/i;
+
 // --- BẢNG QUY ĐỔI VỀ CHUẨN ---
 const ALIASES = {
   "man dan": "manchester united", "quy do": "manchester united", "man utd": "manchester united", "man united": "manchester united",
@@ -31,6 +35,11 @@ const ALIASES = {
   "psg": "paris saint germain", "bayern": "bayern munchen", "dortmund": "borussia dortmund",
   "monchengladbach": "gladbach", "inter": "inter milan", "ac milan": "milan", "juve": "juventus",
   "atletico madrid": "atletico madrid", "atletico": "atletico madrid", "atl madrid": "atletico madrid",
+
+  "the cong viettel": "viettel",
+  "the cong": "viettel",
+  "hanoi fc": "ha noi",
+  "hanoi": "ha noi",
 
   "japan": "nhat ban", "nhat ban": "nhat ban",
   "south korea": "han quoc", "korea republic": "han quoc", "korea rep": "han quoc", "han quoc": "han quoc",
@@ -110,7 +119,9 @@ const PRETTY_NAMES = {
   "manchester united": "Manchester United",
   "manchester city": "Manchester City",
   "real madrid": "Real Madrid",
-  "barcelona": "Barcelona"
+  "barcelona": "Barcelona",
+  "viettel": "Thể Công Viettel",
+  "ha noi": "Hà Nội"
 };
 
 let cachedItems = null;
@@ -220,6 +231,11 @@ function standardizeName(name) {
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function isNonFootballEntry(rawTitle, groupTitle) {
+  const combinedStandard = `${standardizeName(rawTitle)} ${standardizeName(groupTitle)}`;
+  return NON_FOOTBALL_REGEX.test(combinedStandard);
 }
 
 function cleanAndAliasTeam(rawName) {
@@ -411,6 +427,9 @@ function parseExtInf(line) {
   const commaIdx = line.lastIndexOf(",");
   const rawName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Trận đấu trực tiếp";
 
+  const groupMatch = line.match(/group-title=["']([^"']*)["']/i);
+  const sourceGroup = groupMatch ? groupMatch[1].trim() : "";
+
   const uaMatch = line.match(/http-user-agent=["']([^"']+)["']/i);
   const refererMatch = line.match(/http-referrer=["']([^"']+)["']/i);
 
@@ -422,10 +441,12 @@ function parseExtInf(line) {
     headers["Referer"] = refererMatch[1].trim();
   }
 
+  const isNonFootball = isNonFootballEntry(rawName, sourceGroup);
   const parsedMatch = parseMatchFromTitle(rawName);
 
   return {
     ...parsedMatch,
+    isNonFootball,
     group: CATALOG_NAME,
     headers
   };
@@ -453,6 +474,7 @@ function parseM3U(m3uText) {
         timeStr: parsedInfo.timeStr,
         timeMs: parsedInfo.timeMs,
         casterLabel: parsedInfo.casterLabel,
+        isNonFootball: parsedInfo.isNonFootball,
         group: CATALOG_NAME,
         headers: parsedInfo.headers
       };
@@ -470,6 +492,11 @@ function parseM3U(m3uText) {
     } else if (!line.startsWith("#")) {
       const streamUrl = line;
       if (currentItem && /^https?:\/\//i.test(streamUrl)) {
+        if (currentItem.isNonFootball) {
+          currentItem = null;
+          continue;
+        }
+
         const entryData = {
           url: streamUrl,
           fullName: currentItem.fullName,
@@ -595,7 +622,7 @@ async function getPlaylistItems() {
 
 const manifest = {
   id: "org.bongda.m3u",
-  version: "1.7.2",
+  version: "1.7.3",
   name: "Thể Thao",
   description: "Trực tiếp bóng đá và thể thao bình luận tiếng Việt",
   logo: LOGO_ROUTE,
